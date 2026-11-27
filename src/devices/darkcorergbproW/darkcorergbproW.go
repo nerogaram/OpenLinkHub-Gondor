@@ -345,7 +345,7 @@ func (d *Device) checkDeviceOnline() bool {
 	d.checkOnlineMu.Lock()
 	defer d.checkOnlineMu.Unlock()
 
-	for i := 0; i < 10; i++ {
+	for i := 0; i < 25; i++ {
 		_, err := d.transfer(cmdHeartbeat, nil)
 		if err == nil {
 			return true
@@ -356,8 +356,8 @@ func (d *Device) checkDeviceOnline() bool {
 			"serial": d.Serial,
 		}).Warn("Device is offline")
 
-		if i < 9 {
-			time.Sleep(1 * time.Second)
+		if i < 24 {
+			time.Sleep(250 * time.Millisecond)
 		}
 	}
 	return false
@@ -372,13 +372,13 @@ func (d *Device) Connect() {
 		d.Connected = true
 		d.setHardwareMode()        // Activate hardware mode
 		d.setSoftwareMode()        // Activate software mode
+		d.toggleDPI()              // DPI (apply immediately on wake)
 		d.getBatterLevel()         // Battery level
 		d.getDeviceFirmware()      // Firmware
 		d.setAngleSnapping()       // Angle snapping
 		d.setButtonOptimization()  // Button optimization
 		d.initLeds()               // Init LED ports
 		d.setDeviceColor()         // Device color
-		d.toggleDPI()              // DPI
 		d.setSleepTimer()          // Sleep
 		d.setupKeyAssignment()     // Setup key assignments
 		d.setupOpenRGBController() // OpenRGB Controller

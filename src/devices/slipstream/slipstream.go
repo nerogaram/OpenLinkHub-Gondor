@@ -104,7 +104,7 @@ var (
 	cmdSetPollingRate  = []byte{0x01, 0x01, 0x00}
 	cmdCommand         = byte(0x08)
 	transferTimeout    = 100
-	connectDelay       = 5000
+	connectDelay       = 500
 	pollingRateDevices = []uint16{7132, 11008}
 )
 
