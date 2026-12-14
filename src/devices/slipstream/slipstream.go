@@ -71,6 +71,9 @@ type Device struct {
 	timerSleep     *time.Ticker
 	keepAliveChan  chan struct{}
 	sleepChan      chan struct{}
+	stopOnce       sync.Once
+	wakeMu         sync.Mutex
+	wakeGen        map[uint16]uint64
 	instance       *common.Device
 	PollingRates   map[int]string
 }
@@ -104,7 +107,7 @@ var (
 	cmdSetPollingRate  = []byte{0x01, 0x01, 0x00}
 	cmdCommand         = byte(0x08)
 	transferTimeout    = 100
-	connectDelay       = 500
+	connectDelay       = 150
 	pollingRateDevices = []uint16{7132, 11008}
 )
 
@@ -701,19 +704,20 @@ func (d *Device) StopDirty() uint8 {
 	d.Exit = true
 	logger.Log(logger.Fields{"serial": d.Serial, "product": d.Product}).Info("Stopping device (dirty)...")
 
-	d.timerSleep.Stop()
-	d.timerKeepAlive.Stop()
-	var once sync.Once
-	go func() {
-		once.Do(func() {
-			if d.keepAliveChan != nil {
-				close(d.keepAliveChan)
-			}
-			if d.sleepChan != nil {
-				close(d.sleepChan)
-			}
-		})
-	}()
+	if d.timerSleep != nil {
+		d.timerSleep.Stop()
+	}
+	if d.timerKeepAlive != nil {
+		d.timerKeepAlive.Stop()
+	}
+	d.stopOnce.Do(func() {
+		if d.keepAliveChan != nil {
+			close(d.keepAliveChan)
+		}
+		if d.sleepChan != nil {
+			close(d.sleepChan)
+		}
+	})
 
 	for _, value := range d.PairedDevices {
 		stopDirty := reflect.ValueOf(value).MethodByName("StopDirty")
@@ -732,19 +736,20 @@ func (d *Device) Stop() {
 	d.Exit = true
 	logger.Log(logger.Fields{"serial": d.Serial, "product": d.Product}).Info("Stopping device...")
 
-	d.timerSleep.Stop()
-	d.timerKeepAlive.Stop()
-	var once sync.Once
-	go func() {
-		once.Do(func() {
-			if d.keepAliveChan != nil {
-				close(d.keepAliveChan)
-			}
-			if d.sleepChan != nil {
-				close(d.sleepChan)
-			}
-		})
-	}()
+	if d.timerSleep != nil {
+		d.timerSleep.Stop()
+	}
+	if d.timerKeepAlive != nil {
+		d.timerKeepAlive.Stop()
+	}
+	d.stopOnce.Do(func() {
+		if d.keepAliveChan != nil {
+			close(d.keepAliveChan)
+		}
+		if d.sleepChan != nil {
+			close(d.sleepChan)
+		}
+	})
 
 	for _, value := range d.PairedDevices {
 		stopInternal := reflect.ValueOf(value).MethodByName("StopInternal")
@@ -755,7 +760,7 @@ func (d *Device) Stop() {
 		stopInternal.Call(nil)
 	}
 
-	time.Sleep(500 * time.Millisecond)
+	time.Sleep(100 * time.Millisecond)
 	d.setHardwareMode()
 	if d.slipstream.Dev != nil {
 		err := d.slipstream.Dev.Close()
@@ -1084,19 +1089,33 @@ func (d *Device) setDeviceStatus(status byte, productId uint16) {
 
 				switch status {
 				case 0x00:
+					d.nextWakeGen(v.ProductId)
 					reflectArgs := make([]reflect.Value, 1)
 					reflectArgs[0] = reflect.ValueOf(false)
 					setConnected.Call(reflectArgs)
 					d.slipstream.Connected[v.ProductId] = false
 					stats.UpdateDeviceConnectionStatus(v.Serial, false)
 				case 0x02:
-					go func() {
+					gen := d.nextWakeGen(v.ProductId)
+					pid := v.ProductId
+					serial := v.Serial
+					paired := d.PairedDevices[productId]
+					go func(connectFn reflect.Value, dev any, pid uint16, serial string, gen uint64) {
 						time.Sleep(time.Duration(connectDelay) * time.Millisecond)
-						connect.Call(nil)
-						d.slipstream.Connected[v.ProductId] = true
-						d.SharedDevices(d.DeviceList[v.Serial])
-						stats.UpdateBatteryChargeStatus(v.Serial, 0)
-					}()
+						if d.Exit || !d.isCurrentWakeGen(pid, gen) {
+							return
+						}
+						connectFn.Call(nil)
+						if d.Exit || !d.isCurrentWakeGen(pid, gen) {
+							return
+						}
+						if !isDeviceConnected(dev) {
+							return
+						}
+						d.slipstream.Connected[pid] = true
+						d.SharedDevices(d.DeviceList[serial])
+						stats.UpdateBatteryChargeStatus(serial, 0)
+					}(connect, paired, pid, serial, gen)
 				}
 			}
 		} else {
@@ -1116,6 +1135,7 @@ func (d *Device) setDeviceStatus(status byte, productId uint16) {
 
 					switch status {
 					case 0x00:
+						d.nextWakeGen(val.ProductId)
 						reflectArgs := make([]reflect.Value, 1)
 						reflectArgs[0] = reflect.ValueOf(false)
 						setConnected.Call(reflectArgs)
@@ -1125,14 +1145,28 @@ func (d *Device) setDeviceStatus(status byte, productId uint16) {
 						//
 					case 0x04:
 						if val.DeviceType == common.DeviceTypeMouse {
-							go func() {
+							gen := d.nextWakeGen(val.ProductId)
+							pid := val.ProductId
+							serial := val.Serial
+							paired := d.PairedDevices[val.ProductId]
+							go func(connectFn reflect.Value, dev any, pid uint16, serial string, gen uint64) {
 								time.Sleep(time.Duration(connectDelay) * time.Millisecond)
-								connect.Call(nil)
-								d.slipstream.Connected[val.ProductId] = true
-								d.SharedDevices(d.DeviceList[v.Serial])
-								stats.UpdateBatteryChargeStatus(val.Serial, 0)
-							}()
+								if d.Exit || !d.isCurrentWakeGen(pid, gen) {
+									return
+								}
+								connectFn.Call(nil)
+								if d.Exit || !d.isCurrentWakeGen(pid, gen) {
+									return
+								}
+								if !isDeviceConnected(dev) {
+									return
+								}
+								d.slipstream.Connected[pid] = true
+								d.SharedDevices(d.DeviceList[serial])
+								stats.UpdateBatteryChargeStatus(serial, 0)
+							}(connect, paired, pid, serial, gen)
 						} else {
+							d.nextWakeGen(val.ProductId)
 							reflectArgs := make([]reflect.Value, 1)
 							reflectArgs[0] = reflect.ValueOf(false)
 							setConnected.Call(reflectArgs)
@@ -1553,4 +1587,36 @@ func (d *Device) transferToDevice(command byte, endpoint, buffer []byte, caller 
 		return bufferR, err
 	}
 	return bufferR, nil
+}
+
+// nextWakeGen increments and returns the wake/sleep generation token for a paired product.
+func (d *Device) nextWakeGen(productId uint16) uint64 {
+	d.wakeMu.Lock()
+	defer d.wakeMu.Unlock()
+	if d.wakeGen == nil {
+		d.wakeGen = make(map[uint16]uint64)
+	}
+	d.wakeGen[productId]++
+	return d.wakeGen[productId]
+}
+
+// isCurrentWakeGen reports whether gen is still the latest wake/sleep event for productId.
+func (d *Device) isCurrentWakeGen(productId uint16, gen uint64) bool {
+	d.wakeMu.Lock()
+	defer d.wakeMu.Unlock()
+	return d.wakeGen != nil && d.wakeGen[productId] == gen
+}
+
+// isDeviceConnected checks an optional IsConnected() bool method on paired devices.
+func isDeviceConnected(dev any) bool {
+	if dev == nil {
+		return false
+	}
+	type connectedChecker interface {
+		IsConnected() bool
+	}
+	if checker, ok := dev.(connectedChecker); ok {
+		return checker.IsConnected()
+	}
+	return true
 }

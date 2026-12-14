@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"os"
 	"sort"
+	"sync"
 	"time"
 )
 
@@ -68,6 +69,7 @@ type ActiveRGB struct {
 	RGBCustomColor         bool
 	lightChannelsPerDevice map[int][]int
 	Exit                   chan bool
+	stopOnce               sync.Once
 	Output                 []byte
 	Raw                    map[int][]byte
 	Phase                  int
@@ -274,7 +276,7 @@ func New(
 		RGBBrightness:   RGBBrightness,
 		RgbLoopDuration: rgbLoopDuration,
 		RGBCustomColor:  RGBCustomColor,
-		Exit:            make(chan bool),
+		Exit:            make(chan bool, 1),
 	}
 }
 
@@ -284,15 +286,23 @@ func Exit() *ActiveRGB {
 		lastCycle[i] = &LastCycle{}
 	}
 	return &ActiveRGB{
-		Exit:      make(chan bool),
+		Exit:      make(chan bool, 1),
 		LastCycle: lastCycle,
 	}
 }
 
 // Stop will send command to exit RGB for {} loop
 func (r *ActiveRGB) Stop() {
-	r.Exit <- true
-	close(r.Exit)
+	if r == nil || r.Exit == nil {
+		return
+	}
+	r.stopOnce.Do(func() {
+		select {
+		case r.Exit <- true:
+		default:
+		}
+		close(r.Exit)
+	})
 }
 
 // GenerateRandomColor will generate random color with provided bts as brightness

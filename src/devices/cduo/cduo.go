@@ -232,6 +232,7 @@ type Device struct {
 	deviceLock         sync.Mutex
 	RGBModes           []string
 	queue              chan []byte
+	stopOnce           sync.Once
 	instance           *common.Device
 }
 
@@ -339,24 +340,25 @@ func (d *Device) Stop() {
 		d.activeRgb.Stop()
 	}
 
-	d.timer.Stop()
-	var once sync.Once
-	go func() {
-		once.Do(func() {
-			if !config.GetConfig().Manual {
+	if d.timer != nil {
+		d.timer.Stop()
+	}
+	d.stopOnce.Do(func() {
+		if !config.GetConfig().Manual {
+			if d.timerSpeed != nil {
 				d.timerSpeed.Stop()
-				if d.speedRefreshChan != nil {
-					close(d.speedRefreshChan)
-				}
 			}
-			if d.autoRefreshChan != nil {
-				close(d.autoRefreshChan)
+			if d.speedRefreshChan != nil {
+				close(d.speedRefreshChan)
 			}
-			if d.queue != nil {
-				close(d.queue)
-			}
-		})
-	}()
+		}
+		if d.autoRefreshChan != nil {
+			close(d.autoRefreshChan)
+		}
+		if d.queue != nil {
+			close(d.queue)
+		}
+	})
 
 	d.setHardwareMode()
 	if d.dev != nil {
@@ -376,24 +378,25 @@ func (d *Device) StopDirty() uint8 {
 		d.activeRgb.Stop()
 	}
 
-	d.timer.Stop()
-	var once sync.Once
-	go func() {
-		once.Do(func() {
-			if !config.GetConfig().Manual {
+	if d.timer != nil {
+		d.timer.Stop()
+	}
+	d.stopOnce.Do(func() {
+		if !config.GetConfig().Manual {
+			if d.timerSpeed != nil {
 				d.timerSpeed.Stop()
-				if d.speedRefreshChan != nil {
-					close(d.speedRefreshChan)
-				}
 			}
-			if d.autoRefreshChan != nil {
-				close(d.autoRefreshChan)
+			if d.speedRefreshChan != nil {
+				close(d.speedRefreshChan)
 			}
-			if d.queue != nil {
-				close(d.queue)
-			}
-		})
-	}()
+		}
+		if d.autoRefreshChan != nil {
+			close(d.autoRefreshChan)
+		}
+		if d.queue != nil {
+			close(d.queue)
+		}
+	})
 	logger.Log(logger.Fields{"serial": d.Serial, "product": d.Product}).Info("Device stopped")
 	return 1
 }
@@ -3116,7 +3119,7 @@ func (d *Device) transfer(endpoint, buffer []byte, caller string) ([]byte, error
 			return bufferR, err
 		}
 
-		if _, err := d.dev.Read(bufferR); err != nil {
+		if _, err := d.dev.ReadWithTimeout(bufferR, 250*time.Millisecond); err != nil {
 			logger.Log(logger.Fields{"error": err, "serial": d.Serial, "caller": caller}).Error("Unable to read data from device")
 			return bufferR, err
 		}

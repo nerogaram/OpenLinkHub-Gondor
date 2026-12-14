@@ -145,6 +145,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"time"
 )
 
 type deviceRegister func(vid, pid uint16, serial, path string) *common.Device
@@ -185,18 +186,64 @@ var (
 	Dispatch            dispatcher.DeviceDispatcher = CallDeviceMethod
 )
 
-// Stop will stop all active devices
+// Stop will stop all active devices concurrently with a per-device timeout
 func Stop() {
 	// Stop all cluster operations
 	cls.Stop()
 
+	mutex.Lock()
+	serials := make([]string, 0, len(devices))
 	for _, device := range devices {
-		CallDeviceMethod(device.Serial, "Stop")
-		delete(devices, device.Serial)
+		serials = append(serials, device.Serial)
 	}
-	err := hid.Exit()
-	if err != nil {
-		logger.Log(logger.Fields{"error": err}).Error("Unable to exit HID interface")
+	mutex.Unlock()
+
+	var wg sync.WaitGroup
+	for _, serial := range serials {
+		wg.Add(1)
+		go func(s string) {
+			defer wg.Done()
+			done := make(chan struct{})
+			go func() {
+				CallDeviceMethod(s, "Stop")
+				close(done)
+			}()
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+				logger.Log(logger.Fields{"serial": s}).Warn("Timed out waiting for device Stop(); continuing shutdown")
+			}
+		}(serial)
+	}
+
+	waitDone := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(waitDone)
+	}()
+	select {
+	case <-waitDone:
+	case <-time.After(4 * time.Second):
+		logger.Log(logger.Fields{}).Warn("Timed out waiting for all devices to stop; proceeding to HID exit")
+	}
+
+	mutex.Lock()
+	for _, serial := range serials {
+		delete(devices, serial)
+	}
+	mutex.Unlock()
+
+	hidDone := make(chan error, 1)
+	go func() {
+		hidDone <- hid.Exit()
+	}()
+	select {
+	case err := <-hidDone:
+		if err != nil {
+			logger.Log(logger.Fields{"error": err}).Error("Unable to exit HID interface")
+		}
+	case <-time.After(1500 * time.Millisecond):
+		logger.Log(logger.Fields{}).Warn("Timed out waiting for hid.Exit()")
 	}
 }
 

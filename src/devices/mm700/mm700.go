@@ -56,6 +56,7 @@ type Device struct {
 	LEDs            int
 	RGBModes        []string
 	queue           chan []byte
+	stopOnce        sync.Once
 	instance        *common.Device
 }
 
@@ -298,17 +299,20 @@ func (d *Device) Stop() {
 		d.activeRgb.Stop()
 	}
 
-	d.timer.Stop()
-	d.timerKeepAlive.Stop()
-	var once sync.Once
-	go func() {
-		once.Do(func() {
-			if d.autoRefreshChan != nil {
-				close(d.autoRefreshChan)
-			}
+	if d.timer != nil {
+		d.timer.Stop()
+	}
+	if d.timerKeepAlive != nil {
+		d.timerKeepAlive.Stop()
+	}
+	d.stopOnce.Do(func() {
+		if d.autoRefreshChan != nil {
+			close(d.autoRefreshChan)
+		}
+		if d.keepAliveChan != nil {
 			close(d.keepAliveChan)
-		})
-	}()
+		}
+	})
 
 	d.setHardwareMode()
 	if d.dev != nil {
@@ -330,17 +334,20 @@ func (d *Device) StopDirty() uint8 {
 		d.activeRgb.Stop()
 	}
 
-	d.timer.Stop()
-	d.timerKeepAlive.Stop()
-	var once sync.Once
-	go func() {
-		once.Do(func() {
-			if d.autoRefreshChan != nil {
-				close(d.autoRefreshChan)
-			}
+	if d.timer != nil {
+		d.timer.Stop()
+	}
+	if d.timerKeepAlive != nil {
+		d.timerKeepAlive.Stop()
+	}
+	d.stopOnce.Do(func() {
+		if d.autoRefreshChan != nil {
+			close(d.autoRefreshChan)
+		}
+		if d.keepAliveChan != nil {
 			close(d.keepAliveChan)
-		})
-	}()
+		}
+	})
 	logger.Log(logger.Fields{"serial": d.Serial, "product": d.Product}).Info("Device stopped")
 	return 2
 }
@@ -1626,7 +1633,7 @@ func (d *Device) transfer(command byte, endpoint, buffer []byte) ([]byte, error)
 		return bufferR, err
 	}
 
-	if _, err := d.dev.Read(bufferR); err != nil {
+	if _, err := d.dev.ReadWithTimeout(bufferR, 250*time.Millisecond); err != nil {
 		logger.Log(logger.Fields{"error": err, "serial": d.Serial}).Error("Unable to read data from device")
 		return bufferR, err
 	}

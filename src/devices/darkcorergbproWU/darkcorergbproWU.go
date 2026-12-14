@@ -106,6 +106,7 @@ type Device struct {
 	keepAliveChan            chan struct{}
 	timer                    *time.Ticker
 	autoRefreshChan          chan struct{}
+	stopOnce                 sync.Once
 	Exit                     bool
 	KeyAssignment            map[int]inputmanager.KeyAssignment
 	InputActions             map[uint16]inputmanager.InputAction
@@ -347,19 +348,20 @@ func (d *Device) Stop() {
 		d.activeRgb.Stop()
 	}
 
-	d.timerKeepAlive.Stop()
-	d.timer.Stop()
-	var once sync.Once
-	go func() {
-		once.Do(func() {
-			if d.keepAliveChan != nil {
-				close(d.keepAliveChan)
-			}
-			if d.autoRefreshChan != nil {
-				close(d.autoRefreshChan)
-			}
-		})
-	}()
+	if d.timerKeepAlive != nil {
+		d.timerKeepAlive.Stop()
+	}
+	if d.timer != nil {
+		d.timer.Stop()
+	}
+	d.stopOnce.Do(func() {
+		if d.keepAliveChan != nil {
+			close(d.keepAliveChan)
+		}
+		if d.autoRefreshChan != nil {
+			close(d.autoRefreshChan)
+		}
+	})
 
 	d.setHardwareMode()
 	if d.dev != nil {
@@ -379,19 +381,20 @@ func (d *Device) StopDirty() uint8 {
 		d.activeRgb.Stop()
 	}
 
-	d.timerKeepAlive.Stop()
-	d.timer.Stop()
-	var once sync.Once
-	go func() {
-		once.Do(func() {
-			if d.keepAliveChan != nil {
-				close(d.keepAliveChan)
-			}
-			if d.autoRefreshChan != nil {
-				close(d.autoRefreshChan)
-			}
-		})
-	}()
+	if d.timerKeepAlive != nil {
+		d.timerKeepAlive.Stop()
+	}
+	if d.timer != nil {
+		d.timer.Stop()
+	}
+	d.stopOnce.Do(func() {
+		if d.keepAliveChan != nil {
+			close(d.keepAliveChan)
+		}
+		if d.autoRefreshChan != nil {
+			close(d.autoRefreshChan)
+		}
+	})
 	logger.Log(logger.Fields{"serial": d.Serial, "product": d.Product}).Info("Device stopped")
 	return 1
 }

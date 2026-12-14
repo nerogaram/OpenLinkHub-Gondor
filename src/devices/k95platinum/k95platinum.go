@@ -102,6 +102,7 @@ type Device struct {
 	Exit               bool
 	timer              *time.Ticker
 	autoRefreshChan    chan struct{}
+	stopOnce           sync.Once
 	mutex              sync.Mutex
 	deviceLock         sync.Mutex
 	UIKeyboard         string
@@ -282,7 +283,11 @@ func (d *Device) Stop() {
 	d.Exit = true
 	d.stopQueueWorker()
 	if d.queueDone != nil {
-		<-d.queueDone
+		select {
+		case <-d.queueDone:
+		case <-time.After(500 * time.Millisecond):
+			logger.Log(logger.Fields{"serial": d.Serial}).Warn("Timed out waiting for keyboard queue worker to stop")
+		}
 	}
 	openrgb.RemoveDeviceControllerBySerial(d.Serial)
 	logger.Log(logger.Fields{"serial": d.Serial, "product": d.Product}).Info("Stopping device...")
@@ -290,15 +295,14 @@ func (d *Device) Stop() {
 		d.activeRgb.Stop()
 	}
 
-	d.timer.Stop()
-	var once sync.Once
-	go func() {
-		once.Do(func() {
-			if d.autoRefreshChan != nil {
-				close(d.autoRefreshChan)
-			}
-		})
-	}()
+	if d.timer != nil {
+		d.timer.Stop()
+	}
+	d.stopOnce.Do(func() {
+		if d.autoRefreshChan != nil {
+			close(d.autoRefreshChan)
+		}
+	})
 
 	d.setHardwareMode()
 	if d.dev != nil {
@@ -315,7 +319,11 @@ func (d *Device) StopDirty() uint8 {
 	d.Exit = true
 	d.stopQueueWorker()
 	if d.queueDone != nil {
-		<-d.queueDone
+		select {
+		case <-d.queueDone:
+		case <-time.After(500 * time.Millisecond):
+			logger.Log(logger.Fields{"serial": d.Serial}).Warn("Timed out waiting for keyboard queue worker to stop")
+		}
 	}
 	openrgb.RemoveDeviceControllerBySerial(d.Serial)
 	logger.Log(logger.Fields{"serial": d.Serial, "product": d.Product}).Info("Stopping device (dirty)...")
@@ -323,15 +331,14 @@ func (d *Device) StopDirty() uint8 {
 		d.activeRgb.Stop()
 	}
 
-	d.timer.Stop()
-	var once sync.Once
-	go func() {
-		once.Do(func() {
-			if d.autoRefreshChan != nil {
-				close(d.autoRefreshChan)
-			}
-		})
-	}()
+	if d.timer != nil {
+		d.timer.Stop()
+	}
+	d.stopOnce.Do(func() {
+		if d.autoRefreshChan != nil {
+			close(d.autoRefreshChan)
+		}
+	})
 
 	logger.Log(logger.Fields{"serial": d.Serial, "product": d.Product}).Info("Device stopped")
 	return 2

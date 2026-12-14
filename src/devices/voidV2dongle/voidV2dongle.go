@@ -43,6 +43,7 @@ type Device struct {
 	Exit           bool
 	timerKeepAlive *time.Ticker
 	keepAliveChan  chan struct{}
+	stopOnce       sync.Once
 	mutex          sync.Mutex
 	instance       *common.Device
 }
@@ -144,15 +145,14 @@ func (d *Device) Stop() {
 	d.Exit = true
 	logger.Log(logger.Fields{"serial": d.Serial, "product": d.Product}).Info("Stopping device...")
 
-	d.timerKeepAlive.Stop()
-	var once sync.Once
-	go func() {
-		once.Do(func() {
-			if d.keepAliveChan != nil {
-				close(d.keepAliveChan)
-			}
-		})
-	}()
+	if d.timerKeepAlive != nil {
+		d.timerKeepAlive.Stop()
+	}
+	d.stopOnce.Do(func() {
+		if d.keepAliveChan != nil {
+			close(d.keepAliveChan)
+		}
+	})
 
 	for _, value := range d.PairedDevices {
 		if dev, found := value.(*voidV2W.Device); found {
@@ -177,15 +177,14 @@ func (d *Device) StopDirty() uint8 {
 	d.Exit = true
 	logger.Log(logger.Fields{"serial": d.Serial, "product": d.Product}).Info("Stopping device (dirty)...")
 
-	d.timerKeepAlive.Stop()
-	var once sync.Once
-	go func() {
-		once.Do(func() {
-			if d.keepAliveChan != nil {
-				close(d.keepAliveChan)
-			}
-		})
-	}()
+	if d.timerKeepAlive != nil {
+		d.timerKeepAlive.Stop()
+	}
+	d.stopOnce.Do(func() {
+		if d.keepAliveChan != nil {
+			close(d.keepAliveChan)
+		}
+	})
 
 	for _, value := range d.PairedDevices {
 		if dev, found := value.(*voidV2W.Device); found {

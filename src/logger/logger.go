@@ -189,6 +189,10 @@ func (e *Entry) logWithLevel(level, msg string) {
 		return
 	}
 
+	if logger == nil {
+		_, _ = fmt.Fprintln(os.Stderr, string(data))
+		return
+	}
 	logger.Println(string(data))
 }
 

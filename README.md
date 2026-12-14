@@ -1,4 +1,12 @@
-# OpenLinkHub interface for Linux
+# OpenLinkHub-Gondor (Fork of OpenLinkHub for Linux)
+> **Personal fork** of [jurkovic-nikola/OpenLinkHub](https://github.com/jurkovic-nikola/OpenLinkHub) (GPL-3.0), preserving all upstream attribution and commit history.
+>
+> **Gondor Fork Enhancements:**
+> - **Sub-second clean shutdown:** Fixed 90s `SIGTERM` shutdown hangs (`ReadWithTimeout` in `cduo`/`mm700`, non-blocking buffered `ActiveRGB.Stop()`, parallel bounded device teardown, 6s shutdown watchdog, `TimeoutStopSec=10`).
+> - **Fixed `close of closed channel` panics:** Moved `sync.Once` onto device structs across connected drivers (`darkcorergbproWU`, `darkcorergbproW`, `slipstream`, `cduo`, `mm700`, `k95platinum`, `voidV2dongle`) + nil-safe logger/cluster guards.
+> - **Faster Slipstream + Dark Core RGB Pro Wireless sleep/wake:** Removed blocking 1s listener sleep on disconnect, added wake generation cancellation + `IsConnected()` verification, progressive backoff polling, and immediate DPI restoration on wake.
+> - **Tray DPI & 1-DPI precision:** Exposed live mouse DPI via `/api/systray` and 1-DPI UI slider granularity, backed by `go test -race` unit tests.
+
 An open-source Linux interface for iCUE LINK hubs and other Corsair AIOs and hubs.
 Manage RGB lighting, fan speeds, system metrics, as well as keyboards, mice, and headsets via a web dashboard.
 

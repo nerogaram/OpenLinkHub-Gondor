@@ -102,6 +102,8 @@ type Device struct {
 	Connected             bool
 	Exit                  bool
 	deviceLock            sync.Mutex
+	stateMu               sync.Mutex
+	stopOnce              sync.Once
 	macroMutex            sync.Mutex
 	timer                 *time.Ticker
 	autoRefreshChan       chan struct{}
@@ -283,15 +285,14 @@ func (d *Device) StopInternal() {
 		d.activeRgb.Stop()
 	}
 
-	d.timer.Stop()
-	var once sync.Once
-	go func() {
-		once.Do(func() {
-			if d.autoRefreshChan != nil {
-				close(d.autoRefreshChan)
-			}
-		})
-	}()
+	if d.timer != nil {
+		d.timer.Stop()
+	}
+	d.stopOnce.Do(func() {
+		if d.autoRefreshChan != nil {
+			close(d.autoRefreshChan)
+		}
+	})
 
 	if d.Connected {
 		d.setHardwareMode()
@@ -308,44 +309,66 @@ func (d *Device) StopDirty() uint8 {
 		d.activeRgb.Stop()
 	}
 
-	d.timer.Stop()
-	var once sync.Once
-	go func() {
-		once.Do(func() {
-			if d.autoRefreshChan != nil {
-				close(d.autoRefreshChan)
-			}
-		})
-	}()
+	if d.timer != nil {
+		d.timer.Stop()
+	}
+	d.stopOnce.Do(func() {
+		if d.autoRefreshChan != nil {
+			close(d.autoRefreshChan)
+		}
+	})
 
 	d.Connected = false
 	logger.Log(logger.Fields{"serial": d.Serial, "product": d.Product}).Info("Device stopped")
 	return 1
 }
 
+// IsConnected returns whether the wireless mouse is currently connected.
+func (d *Device) IsConnected() bool {
+	d.stateMu.Lock()
+	defer d.stateMu.Unlock()
+	return d.Connected
+}
+
 // SetConnected will change connected status
 func (d *Device) SetConnected(value bool) {
-	if d.Connected {
-		if !value {
-			cluster.Get().RemoveDeviceControllerBySerial(d.Serial)
-			openrgb.RemoveDeviceControllerBySerial(d.Serial)
-		}
+	d.stateMu.Lock()
+	wasConnected := d.Connected
+	if !wasConnected {
+		d.stateMu.Unlock()
+		return
+	}
+	activeRgb := d.activeRgb
+	d.activeRgb = nil
+	d.Connected = value
+	d.stateMu.Unlock()
 
-		if d.activeRgb != nil {
-			d.activeRgb.Exit <- true
-			d.activeRgb = nil
+	if !value {
+		if cls := cluster.Get(); cls != nil {
+			cls.RemoveDeviceControllerBySerial(d.Serial)
 		}
-		d.Connected = value
-		time.Sleep(1000 * time.Millisecond)
+		openrgb.RemoveDeviceControllerBySerial(d.Serial)
+	}
+	if activeRgb != nil {
+		activeRgb.Stop()
 	}
 }
 
-// checkDeviceOnline will check if device is online
+// checkDeviceOnline will check if device is online using fast progressive backoff
 func (d *Device) checkDeviceOnline() bool {
 	d.checkOnlineMu.Lock()
 	defer d.checkOnlineMu.Unlock()
 
-	for i := 0; i < 25; i++ {
+	delays := []time.Duration{
+		50 * time.Millisecond,
+		50 * time.Millisecond,
+		100 * time.Millisecond,
+		100 * time.Millisecond,
+	}
+	for i := 0; i < 30; i++ {
+		if d.Exit {
+			return false
+		}
 		_, err := d.transfer(cmdHeartbeat, nil)
 		if err == nil {
 			return true
@@ -356,8 +379,12 @@ func (d *Device) checkDeviceOnline() bool {
 			"serial": d.Serial,
 		}).Warn("Device is offline")
 
-		if i < 24 {
-			time.Sleep(250 * time.Millisecond)
+		if i < 29 {
+			wait := 200 * time.Millisecond
+			if i < len(delays) {
+				wait = delays[i]
+			}
+			time.Sleep(wait)
 		}
 	}
 	return false
@@ -365,26 +392,33 @@ func (d *Device) checkDeviceOnline() bool {
 
 // Connect will connect to a device
 func (d *Device) Connect() {
-	if !d.Connected {
-		if !d.checkDeviceOnline() {
-			return
-		}
-		d.Connected = true
-		d.setHardwareMode()        // Activate hardware mode
-		d.setSoftwareMode()        // Activate software mode
-		d.toggleDPI()              // DPI (apply immediately on wake)
-		d.getBatterLevel()         // Battery level
-		d.getDeviceFirmware()      // Firmware
-		d.setAngleSnapping()       // Angle snapping
-		d.setButtonOptimization()  // Button optimization
-		d.initLeds()               // Init LED ports
-		d.setDeviceColor()         // Device color
-		d.setSleepTimer()          // Sleep
-		d.setupKeyAssignment()     // Setup key assignments
-		d.setupOpenRGBController() // OpenRGB Controller
-		d.setupClusterController() // RGB Cluster
-		d.updateStats()            // Stats
+	if d.Exit || d.IsConnected() {
+		return
 	}
+	if !d.checkDeviceOnline() {
+		return
+	}
+	d.stateMu.Lock()
+	if d.Exit || d.Connected {
+		d.stateMu.Unlock()
+		return
+	}
+	d.Connected = true
+	d.stateMu.Unlock()
+
+	d.setSoftwareMode()        // Activate software mode directly on wake
+	d.toggleDPI()              // DPI (apply immediately on wake)
+	d.getBatterLevel()         // Battery level
+	d.getDeviceFirmware()      // Firmware
+	d.setAngleSnapping()       // Angle snapping
+	d.setButtonOptimization()  // Button optimization
+	d.initLeds()               // Init LED ports
+	d.setDeviceColor()         // Device color
+	d.setSleepTimer()          // Sleep
+	d.setupKeyAssignment()     // Setup key assignments
+	d.setupOpenRGBController() // OpenRGB Controller
+	d.setupClusterController() // RGB Cluster
+	d.updateStats()            // Stats
 }
 
 // loadRgb will load RGB file if found, or create the default.
@@ -1053,6 +1087,10 @@ func (d *Device) getBatterLevel() {
 	batteryLevel, err := d.transfer(cmdBatteryLevel, nil)
 	if err != nil {
 		logger.Log(logger.Fields{"error": err}).Error("Unable to get battery level")
+		return
+	}
+	if len(batteryLevel) < 5 {
+		return
 	}
 	d.BatteryLevel = binary.LittleEndian.Uint16(batteryLevel[3:5]) / 10
 	stats.UpdateBatteryStats(d.Serial, d.Product, d.BatteryLevel, 1)
