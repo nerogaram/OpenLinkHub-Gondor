@@ -516,7 +516,7 @@ func (d *Device) ChangeDeviceProfile(profileName string) uint8 {
 
 		// RGB reset
 		if d.activeRgb != nil {
-			d.activeRgb.Exit <- true
+			d.activeRgb.Stop()
 			d.activeRgb = nil
 		}
 
@@ -637,7 +637,7 @@ func (d *Device) ProcessNewGradientColor(profileName string) (uint8, uint) {
 	d.Rgb.Profiles[profileName] = *pf
 	d.saveRgbProfile()
 	if d.activeRgb != nil {
-		d.activeRgb.Exit <- true
+		d.activeRgb.Stop()
 		d.activeRgb = nil
 	}
 	d.setDeviceColor()
@@ -671,7 +671,7 @@ func (d *Device) ProcessDeleteGradientColor(profileName string) (uint8, uint) {
 	d.Rgb.Profiles[profileName] = *pf
 	d.saveRgbProfile()
 	if d.activeRgb != nil {
-		d.activeRgb.Exit <- true
+		d.activeRgb.Stop()
 		d.activeRgb = nil
 	}
 	d.setDeviceColor()
@@ -717,7 +717,7 @@ func (d *Device) UpdateRgbProfileData(profileName string, profile rgb.Profile) u
 	d.Rgb.Profiles[profileName] = *pf
 	d.saveRgbProfile()
 	if d.activeRgb != nil {
-		d.activeRgb.Exit <- true
+		d.activeRgb.Stop()
 		d.activeRgb = nil
 	}
 	d.setDeviceColor()
@@ -741,7 +741,7 @@ func (d *Device) UpdateRgbProfile(_ int, profile string) uint8 {
 	d.DeviceProfile.RGBProfile = profile // Set profile
 	d.saveDeviceProfile()                // Save profile
 	if d.activeRgb != nil {
-		d.activeRgb.Exit <- true
+		d.activeRgb.Stop()
 		d.activeRgb = nil
 	}
 	d.setDeviceColor()
@@ -810,7 +810,7 @@ func (d *Device) ProcessSetOpenRgbIntegration(enabled bool) uint8 {
 	d.DeviceProfile.OpenRGBIntegration = enabled
 	d.saveDeviceProfile() // Save profile
 	if d.activeRgb != nil {
-		d.activeRgb.Exit <- true
+		d.activeRgb.Stop()
 		d.activeRgb = nil
 	}
 	d.setDeviceColor()
@@ -829,7 +829,7 @@ func (d *Device) ProcessSetRgbCluster(enabled bool) uint8 {
 	d.DeviceProfile.RGBCluster = enabled
 	d.saveDeviceProfile() // Save profile
 	if d.activeRgb != nil {
-		d.activeRgb.Exit <- true
+		d.activeRgb.Stop()
 		d.activeRgb = nil
 	}
 	d.setDeviceColor()
@@ -854,7 +854,7 @@ func (d *Device) ChangeDeviceBrightness(mode uint8) uint8 {
 	d.DeviceProfile.Brightness = mode
 	d.saveDeviceProfile()
 	if d.activeRgb != nil {
-		d.activeRgb.Exit <- true
+		d.activeRgb.Stop()
 		d.activeRgb = nil
 	}
 	d.setDeviceColor()
@@ -872,7 +872,7 @@ func (d *Device) ChangeDeviceBrightnessValue(value uint8) uint8 {
 
 	if d.DeviceProfile.RGBProfile == "static" || d.DeviceProfile.RGBProfile == "mouse" {
 		if d.activeRgb != nil {
-			d.activeRgb.Exit <- true
+			d.activeRgb.Stop()
 			d.activeRgb = nil
 		}
 		d.setDeviceColor()
@@ -892,7 +892,7 @@ func (d *Device) SchedulerBrightness(value uint8) uint8 {
 	d.saveDeviceProfile()
 	if d.DeviceProfile.RGBProfile == "static" || d.DeviceProfile.RGBProfile == "mouse" {
 		if d.activeRgb != nil {
-			d.activeRgb.Exit <- true
+			d.activeRgb.Stop()
 			d.activeRgb = nil
 		}
 		d.setDeviceColor()
@@ -1021,7 +1021,7 @@ func (d *Device) SaveMouseZoneColors(dpi rgb.Color, zoneColors map[int]rgb.Color
 	if i > 0 {
 		d.saveDeviceProfile()
 		if d.activeRgb != nil {
-			d.activeRgb.Exit <- true
+			d.activeRgb.Stop()
 			d.activeRgb = nil
 		}
 		d.setDeviceColor()
@@ -1643,7 +1643,7 @@ func (d *Device) ControlDeviceRgb(value bool) {
 	d.saveDeviceProfile()
 
 	if d.activeRgb != nil {
-		d.activeRgb.Exit <- true
+		d.activeRgb.Stop()
 		d.activeRgb = nil
 	}
 	d.setDeviceColor()
@@ -1782,17 +1782,17 @@ func (d *Device) setDeviceColor() {
 		return
 	}
 
-	go func(lightChannels int) {
-		startTime := time.Now()
-		d.activeRgb = rgb.Exit()
+	activeRgb := rgb.Exit()
+	activeRgb.RGBStartColor = rgb.GenerateRandomColor(1)
+	activeRgb.RGBEndColor = rgb.GenerateRandomColor(1)
+	d.activeRgb = activeRgb
 
-		// Generate random colors
-		d.activeRgb.RGBStartColor = rgb.GenerateRandomColor(1)
-		d.activeRgb.RGBEndColor = rgb.GenerateRandomColor(1)
+	go func(lightChannels int, activeRgb *rgb.ActiveRGB) {
+		startTime := time.Now()
 
 		for {
 			select {
-			case <-d.activeRgb.Exit:
+			case <-activeRgb.Exit:
 				return
 			default:
 				buff := make([]byte, 0)
@@ -1826,9 +1826,9 @@ func (d *Device) setDeviceColor() {
 					r.RGBEndColor = &profile.EndColor
 					r.RGBMiddleColor = &profile.MiddleColor
 				} else {
-					r.RGBStartColor = d.activeRgb.RGBStartColor
-					r.RGBEndColor = d.activeRgb.RGBEndColor
-					r.RGBMiddleColor = d.activeRgb.RGBMiddleColor
+					r.RGBStartColor = activeRgb.RGBStartColor
+					r.RGBEndColor = activeRgb.RGBEndColor
+					r.RGBMiddleColor = activeRgb.RGBMiddleColor
 				}
 
 				if r.RGBMiddleColor == nil {
@@ -1960,7 +1960,7 @@ func (d *Device) setDeviceColor() {
 				time.Sleep(40 * time.Millisecond)
 			}
 		}
-	}(d.ChangeableLedChannels)
+	}(d.ChangeableLedChannels, activeRgb)
 }
 
 // UpdatePollingRate will set device polling rate
@@ -1971,7 +1971,7 @@ func (d *Device) UpdatePollingRate(pullingRate int) uint8 {
 		}
 		d.Exit = true
 		if d.activeRgb != nil {
-			d.activeRgb.Exit <- true
+			d.activeRgb.Stop()
 			d.activeRgb = nil
 		}
 		time.Sleep(40 * time.Millisecond)
@@ -2074,7 +2074,7 @@ func (d *Device) sniperMode(active bool) {
 				d.deviceLock.Unlock()
 
 				if d.activeRgb != nil {
-					d.activeRgb.Exit <- true
+					d.activeRgb.Stop()
 					d.activeRgb = nil
 				}
 				d.setDeviceColor()
@@ -2116,7 +2116,7 @@ func (d *Device) toggleDPI() {
 		d.deviceLock.Unlock()
 
 		if d.activeRgb != nil {
-			d.activeRgb.Exit <- true
+			d.activeRgb.Stop()
 			d.activeRgb = nil
 		}
 		d.setDeviceColor()
