@@ -94,6 +94,7 @@ type Device struct {
 	NoiseCancellations    map[int]string
 	Connected             bool
 	mutex                 sync.Mutex
+	stateMu               sync.Mutex
 	Exit                  bool
 	MuteStatus            byte
 	MuteIndicators        map[int]string
@@ -339,31 +340,52 @@ func (d *Device) StopDirty() uint8 {
 	return 1
 }
 
+// IsConnected returns whether the wireless headset is currently connected.
+func (d *Device) IsConnected() bool {
+	d.stateMu.Lock()
+	defer d.stateMu.Unlock()
+	return d.Connected
+}
+
 // SetConnected will change connected status
 func (d *Device) SetConnected(value bool) {
-	if d.Connected {
-		if d.activeRgb != nil {
-			d.activeRgb.Stop()
-			d.activeRgb = nil
-		}
-		d.Connected = value
-		time.Sleep(1000 * time.Millisecond)
+	d.stateMu.Lock()
+	wasConnected := d.Connected
+	if !wasConnected {
+		d.stateMu.Unlock()
+		return
+	}
+	activeRgb := d.activeRgb
+	d.activeRgb = nil
+	d.Connected = value
+	d.stateMu.Unlock()
+
+	if activeRgb != nil {
+		activeRgb.Stop()
 	}
 }
 
 // Connect will connect to a device
 func (d *Device) Connect() {
-	if !d.Connected {
-		d.Connected = true
-		d.getDeviceFirmware() // Firmware
-		d.setSoftwareMode()   // Activate software mode
-		d.getBatterLevel()    // Battery level
-		d.initLeds()          // Init LED ports
-		d.setDeviceColor()    // Device color
-		d.configureHeadset()  // Headset config
-		d.setEqualizer()      // Equalizer
-		d.updateStats()       // Stats
+	if d.Exit || d.IsConnected() {
+		return
 	}
+	d.stateMu.Lock()
+	if d.Exit || d.Connected {
+		d.stateMu.Unlock()
+		return
+	}
+	d.Connected = true
+	d.stateMu.Unlock()
+
+	d.setSoftwareMode()   // Activate software mode
+	d.configureHeadset()  // Headset config (sidetone, mute LED, sleep timer) immediately on wake
+	d.setEqualizer()      // Equalizer immediately on wake
+	d.getBatterLevel()    // Battery level
+	d.getDeviceFirmware() // Firmware
+	d.initLeds()          // Init LED ports
+	d.setDeviceColor()    // Device color
+	d.updateStats()       // Stats
 }
 
 // loadRgb will load RGB file if found, or create the default.
