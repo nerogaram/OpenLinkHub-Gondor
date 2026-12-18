@@ -102,6 +102,8 @@ type Device struct {
 	Connected             bool
 	Exit                  bool
 	deviceLock            sync.Mutex
+	stateMu               sync.Mutex
+	stopOnce              sync.Once
 	timer                 *time.Ticker
 	autoRefreshChan       chan struct{}
 	KeyAssignment         map[int]inputmanager.KeyAssignment
@@ -283,15 +285,14 @@ func (d *Device) StopInternal() {
 		d.activeRgb.Stop()
 	}
 
-	d.timer.Stop()
-	var once sync.Once
-	go func() {
-		once.Do(func() {
-			if d.autoRefreshChan != nil {
-				close(d.autoRefreshChan)
-			}
-		})
-	}()
+	if d.timer != nil {
+		d.timer.Stop()
+	}
+	d.stopOnce.Do(func() {
+		if d.autoRefreshChan != nil {
+			close(d.autoRefreshChan)
+		}
+	})
 
 	if d.Connected {
 		d.setHardwareMode()
@@ -308,44 +309,66 @@ func (d *Device) StopDirty() uint8 {
 		d.activeRgb.Stop()
 	}
 
-	d.timer.Stop()
-	var once sync.Once
-	go func() {
-		once.Do(func() {
-			if d.autoRefreshChan != nil {
-				close(d.autoRefreshChan)
-			}
-		})
-	}()
+	if d.timer != nil {
+		d.timer.Stop()
+	}
+	d.stopOnce.Do(func() {
+		if d.autoRefreshChan != nil {
+			close(d.autoRefreshChan)
+		}
+	})
 
 	d.Connected = false
 	logger.Log(logger.Fields{"serial": d.Serial, "product": d.Product}).Info("Device stopped")
 	return 1
 }
 
+// IsConnected returns whether the wireless mouse is currently connected.
+func (d *Device) IsConnected() bool {
+	d.stateMu.Lock()
+	defer d.stateMu.Unlock()
+	return d.Connected
+}
+
 // SetConnected will change connected status
 func (d *Device) SetConnected(value bool) {
-	if d.Connected {
-		if !value {
-			cluster.Get().RemoveDeviceControllerBySerial(d.Serial)
-			openrgb.RemoveDeviceControllerBySerial(d.Serial)
-		}
+	d.stateMu.Lock()
+	wasConnected := d.Connected
+	if !wasConnected {
+		d.stateMu.Unlock()
+		return
+	}
+	activeRgb := d.activeRgb
+	d.activeRgb = nil
+	d.Connected = value
+	d.stateMu.Unlock()
 
-		if d.activeRgb != nil {
-			d.activeRgb.Exit <- true
-			d.activeRgb = nil
+	if !value {
+		if cls := cluster.Get(); cls != nil {
+			cls.RemoveDeviceControllerBySerial(d.Serial)
 		}
-		d.Connected = value
-		time.Sleep(1000 * time.Millisecond)
+		openrgb.RemoveDeviceControllerBySerial(d.Serial)
+	}
+	if activeRgb != nil {
+		activeRgb.Stop()
 	}
 }
 
-// checkDeviceOnline will check if device is online
+// checkDeviceOnline will check if device is online using fast progressive backoff
 func (d *Device) checkDeviceOnline() bool {
 	d.checkOnlineMu.Lock()
 	defer d.checkOnlineMu.Unlock()
 
-	for i := 0; i < 10; i++ {
+	delays := []time.Duration{
+		50 * time.Millisecond,
+		50 * time.Millisecond,
+		100 * time.Millisecond,
+		100 * time.Millisecond,
+	}
+	for i := 0; i < 30; i++ {
+		if d.Exit {
+			return false
+		}
 		_, err := d.transfer(cmdHeartbeat, nil)
 		if err == nil {
 			return true
@@ -356,8 +379,12 @@ func (d *Device) checkDeviceOnline() bool {
 			"serial": d.Serial,
 		}).Warn("Device is offline")
 
-		if i < 9 {
-			time.Sleep(1 * time.Second)
+		if i < 29 {
+			wait := 200 * time.Millisecond
+			if i < len(delays) {
+				wait = delays[i]
+			}
+			time.Sleep(wait)
 		}
 	}
 	return false
@@ -365,27 +392,33 @@ func (d *Device) checkDeviceOnline() bool {
 
 // Connect will connect to a device
 func (d *Device) Connect() {
-	if !d.Connected {
-		if !d.checkDeviceOnline() {
-			return
-		}
-		d.Connected = true
-		d.setHardwareMode()        // Activate hardware mode
-		d.setSoftwareMode()        // Activate software mode
-		d.getBatterLevel()         // Battery level
-		d.getDeviceFirmware()      // Firmware
-		d.setAngleSnapping()       // Angle snapping
-		d.setButtonOptimization()  // Button optimization
-		d.initLeds()               // Init LED ports
-		d.setDeviceColor()         // Device color
-		d.toggleDPI()              // DPI
-		d.setSleepTimer()          // Sleep
-		d.setupKeyAssignment()     // Setup key assignments
-		d.setSleepTimer()          // Sleep
-		d.setupOpenRGBController() // OpenRGB Controller
-		d.setupClusterController() // RGB Cluster
-		d.updateStats()            // Stats
+	if d.Exit || d.IsConnected() {
+		return
 	}
+	if !d.checkDeviceOnline() {
+		return
+	}
+	d.stateMu.Lock()
+	if d.Exit || d.Connected {
+		d.stateMu.Unlock()
+		return
+	}
+	d.Connected = true
+	d.stateMu.Unlock()
+
+	d.setSoftwareMode()        // Activate software mode directly on wake
+	d.toggleDPI()              // DPI (apply immediately on wake)
+	d.getBatterLevel()         // Battery level
+	d.getDeviceFirmware()      // Firmware
+	d.setAngleSnapping()       // Angle snapping
+	d.setButtonOptimization()  // Button optimization
+	d.initLeds()               // Init LED ports
+	d.setDeviceColor()         // Device color
+	d.setSleepTimer()          // Sleep
+	d.setupKeyAssignment()     // Setup key assignments
+	d.setupOpenRGBController() // OpenRGB Controller
+	d.setupClusterController() // RGB Cluster
+	d.updateStats()            // Stats
 }
 
 // loadRgb will load RGB file if found, or create the default.
@@ -490,7 +523,7 @@ func (d *Device) ChangeDeviceProfile(profileName string) uint8 {
 
 		// RGB reset
 		if d.activeRgb != nil {
-			d.activeRgb.Exit <- true
+			d.activeRgb.Stop()
 			d.activeRgb = nil
 		}
 
@@ -611,7 +644,7 @@ func (d *Device) ProcessNewGradientColor(profileName string) (uint8, uint) {
 	d.Rgb.Profiles[profileName] = *pf
 	d.saveRgbProfile()
 	if d.activeRgb != nil {
-		d.activeRgb.Exit <- true
+		d.activeRgb.Stop()
 		d.activeRgb = nil
 	}
 	d.setDeviceColor()
@@ -645,7 +678,7 @@ func (d *Device) ProcessDeleteGradientColor(profileName string) (uint8, uint) {
 	d.Rgb.Profiles[profileName] = *pf
 	d.saveRgbProfile()
 	if d.activeRgb != nil {
-		d.activeRgb.Exit <- true
+		d.activeRgb.Stop()
 		d.activeRgb = nil
 	}
 	d.setDeviceColor()
@@ -696,7 +729,7 @@ func (d *Device) UpdateRgbProfileData(profileName string, profile rgb.Profile) u
 	d.saveRgbProfile()
 	if d.Connected {
 		if d.activeRgb != nil {
-			d.activeRgb.Exit <- true
+			d.activeRgb.Stop()
 			d.activeRgb = nil
 		}
 		d.setDeviceColor()
@@ -725,7 +758,7 @@ func (d *Device) UpdateRgbProfile(_ int, profile string) uint8 {
 	d.DeviceProfile.RGBProfile = profile // Set profile
 	d.saveDeviceProfile()                // Save profile
 	if d.activeRgb != nil {
-		d.activeRgb.Exit <- true
+		d.activeRgb.Stop()
 		d.activeRgb = nil
 	}
 	d.setDeviceColor()
@@ -797,7 +830,7 @@ func (d *Device) ProcessSetOpenRgbIntegration(enabled bool) uint8 {
 	d.DeviceProfile.OpenRGBIntegration = enabled
 	d.saveDeviceProfile() // Save profile
 	if d.activeRgb != nil {
-		d.activeRgb.Exit <- true
+		d.activeRgb.Stop()
 		d.activeRgb = nil
 	}
 	d.setDeviceColor()
@@ -819,7 +852,7 @@ func (d *Device) ProcessSetRgbCluster(enabled bool) uint8 {
 	d.DeviceProfile.RGBCluster = enabled
 	d.saveDeviceProfile() // Save profile
 	if d.activeRgb != nil {
-		d.activeRgb.Exit <- true
+		d.activeRgb.Stop()
 		d.activeRgb = nil
 	}
 	d.setDeviceColor()
@@ -844,7 +877,7 @@ func (d *Device) ChangeDeviceBrightness(mode uint8) uint8 {
 	d.DeviceProfile.Brightness = mode
 	d.saveDeviceProfile()
 	if d.activeRgb != nil {
-		d.activeRgb.Exit <- true
+		d.activeRgb.Stop()
 		d.activeRgb = nil
 	}
 	d.setDeviceColor()
@@ -865,7 +898,7 @@ func (d *Device) ChangeDeviceBrightnessValue(value uint8) uint8 {
 
 	if d.DeviceProfile.RGBProfile == "static" || d.DeviceProfile.RGBProfile == "mouse" {
 		if d.activeRgb != nil {
-			d.activeRgb.Exit <- true
+			d.activeRgb.Stop()
 			d.activeRgb = nil
 		}
 		d.setDeviceColor()
@@ -885,7 +918,7 @@ func (d *Device) SchedulerBrightness(value uint8) uint8 {
 	d.saveDeviceProfile()
 	if d.DeviceProfile.RGBProfile == "static" || d.DeviceProfile.RGBProfile == "mouse" {
 		if d.activeRgb != nil {
-			d.activeRgb.Exit <- true
+			d.activeRgb.Stop()
 			d.activeRgb = nil
 		}
 		d.setDeviceColor()
@@ -1022,7 +1055,7 @@ func (d *Device) SaveMouseZoneColors(dpi rgb.Color, zoneColors map[int]rgb.Color
 	if i > 0 {
 		d.saveDeviceProfile()
 		if d.activeRgb != nil {
-			d.activeRgb.Exit <- true
+			d.activeRgb.Stop()
 			d.activeRgb = nil
 		}
 		d.setDeviceColor()
@@ -1725,7 +1758,7 @@ func (d *Device) ControlDeviceRgb(value bool) {
 
 	if d.Connected {
 		if d.activeRgb != nil {
-			d.activeRgb.Exit <- true
+			d.activeRgb.Stop()
 			d.activeRgb = nil
 		}
 		d.setDeviceColor()
@@ -1865,17 +1898,17 @@ func (d *Device) setDeviceColor() {
 		return
 	}
 
-	go func(lightChannels int) {
-		startTime := time.Now()
-		d.activeRgb = rgb.Exit()
+	activeRgb := rgb.Exit()
+	activeRgb.RGBStartColor = rgb.GenerateRandomColor(1)
+	activeRgb.RGBEndColor = rgb.GenerateRandomColor(1)
+	d.activeRgb = activeRgb
 
-		// Generate random colors
-		d.activeRgb.RGBStartColor = rgb.GenerateRandomColor(1)
-		d.activeRgb.RGBEndColor = rgb.GenerateRandomColor(1)
+	go func(lightChannels int, activeRgb *rgb.ActiveRGB) {
+		startTime := time.Now()
 
 		for {
 			select {
-			case <-d.activeRgb.Exit:
+			case <-activeRgb.Exit:
 				return
 			default:
 				buff := make([]byte, 0)
@@ -1909,9 +1942,9 @@ func (d *Device) setDeviceColor() {
 					r.RGBEndColor = &profile.EndColor
 					r.RGBMiddleColor = &profile.MiddleColor
 				} else {
-					r.RGBStartColor = d.activeRgb.RGBStartColor
-					r.RGBEndColor = d.activeRgb.RGBEndColor
-					r.RGBMiddleColor = d.activeRgb.RGBMiddleColor
+					r.RGBStartColor = activeRgb.RGBStartColor
+					r.RGBEndColor = activeRgb.RGBEndColor
+					r.RGBMiddleColor = activeRgb.RGBMiddleColor
 				}
 
 				if r.RGBMiddleColor == nil {
@@ -2043,7 +2076,7 @@ func (d *Device) setDeviceColor() {
 				time.Sleep(40 * time.Millisecond)
 			}
 		}
-	}(d.ChangeableLedChannels)
+	}(d.ChangeableLedChannels, activeRgb)
 }
 
 // UpdateAngleSnapping will update angle snapping mode
@@ -2138,7 +2171,7 @@ func (d *Device) sniperMode(active bool) {
 				d.deviceLock.Unlock()
 
 				if d.activeRgb != nil {
-					d.activeRgb.Exit <- true
+					d.activeRgb.Stop()
 					d.activeRgb = nil
 				}
 				d.setDeviceColor()
@@ -2177,7 +2210,7 @@ func (d *Device) toggleDPI() {
 		d.deviceLock.Unlock()
 
 		if d.activeRgb != nil {
-			d.activeRgb.Exit <- true
+			d.activeRgb.Stop()
 			d.activeRgb = nil
 		}
 		d.setDeviceColor()
