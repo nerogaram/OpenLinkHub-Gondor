@@ -971,9 +971,21 @@ func (d *Device) SaveMouseDPI(stages map[int]uint16) uint8 {
 	if i > 0 {
 		d.saveDeviceProfile()
 		d.toggleDPI()
+		d.syncOnboardDpi(stages)
 		return 1
 	}
 	return 0
+}
+
+func (d *Device) syncOnboardDpi(stages map[int]uint16) {
+	if d.Exit {
+		return
+	}
+	d.deviceLock.Lock()
+	defer d.deviceLock.Unlock()
+	if err := common.SyncBragiOnboardDPI(d.transfer, stages); err != nil {
+		logger.Log(logger.Fields{"error": err, "serial": d.Serial}).Warn("Unable to sync DPI to onboard flash")
+	}
 }
 
 // SaveMouseZoneColors will save mouse zone colors
