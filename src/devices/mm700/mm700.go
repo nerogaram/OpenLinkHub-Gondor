@@ -478,7 +478,7 @@ func (d *Device) getSerial() {
 func (d *Device) setSoftwareMode() {
 	_, err := d.transfer(cmdWrite, cmdSoftwareMode, nil)
 	if err != nil {
-		logger.Log(logger.Fields{"error": err}).Fatal("Unable to change device mode")
+		logger.Log(logger.Fields{"error": err}).Error("Unable to change device mode")
 	}
 }
 
@@ -486,7 +486,7 @@ func (d *Device) setSoftwareMode() {
 func (d *Device) setHardwareMode() {
 	_, err := d.transfer(cmdWrite, cmdHardwareMode, nil)
 	if err != nil {
-		logger.Log(logger.Fields{"error": err}).Fatal("Unable to change device mode")
+		logger.Log(logger.Fields{"error": err}).Error("Unable to change device mode")
 	}
 }
 
@@ -498,7 +498,8 @@ func (d *Device) getDeviceFirmware() {
 		nil,
 	)
 	if err != nil {
-		logger.Log(logger.Fields{"error": err}).Fatal("Unable to write to a device")
+		logger.Log(logger.Fields{"error": err}).Error("Unable to write to a device")
+		return
 	}
 	v1, v2, v3 := int(fw[3]), int(fw[4]), int(fw[5])
 	d.Firmware = fmt.Sprintf("%d.%d.%d", v1, v2, v3)
@@ -508,7 +509,7 @@ func (d *Device) getDeviceFirmware() {
 func (d *Device) initLeds() {
 	_, err := d.transfer(cmdWrite, cmdActivateLed, nil)
 	if err != nil {
-		logger.Log(logger.Fields{"error": err}).Fatal("Unable to change device mode")
+		logger.Log(logger.Fields{"error": err}).Error("Unable to change device mode")
 	}
 }
 
